@@ -24,6 +24,7 @@ from pinn import get_network
 from pinn.utils import pi_named
 from pinn.models.base import export_model, get_train_op, MetricsCollector
 from pinn.utils import count_atoms
+from pinn.models.potential import _get_dense_grad
 
 default_params = {
     ### Scaling and units
@@ -41,11 +42,17 @@ default_params = {
     'log_d_per_atom': False,  # log d_per_atom and its distribution
                              # ^- this is forcely done if use_d_per_atom
     'use_d_weight': False,   # scales the loss according to d_weight
+    'use_gradient': False,
+    'transpose': False,
     # L2 loss
     'use_l2': False,
     # Loss function multipliers
     'd_loss_multiplier': 1.0,
-    'q_loss_multiplier': 1.0
+    'q_loss_multiplier': 1.0,
+    'apt_loss_multiplier': 1.0,
+    # Masks (values set to False are not included in the loss function)
+    'd_mask': [True,True,True], # Mask for the dipole vector
+    'apt_mask': [[True,True,True],[True,True,True],[True,True,True]] # Mask for the APT
 }
 
 @export_model
@@ -111,6 +118,19 @@ def AD_OS_dipole_model(features, labels, mode, params):
             #'charge': q_tot
             #'atomic_d': tf.expand_dims(a_dipole, 0)
         }
+        if model_params['use_gradient']:
+            apt_pred_0 = _get_dense_grad(dipole[:,0], features['coord'])
+            apt_pred_1 = _get_dense_grad(dipole[:,1], features['coord'])
+            apt_pred_2 = _get_dense_grad(dipole[:,2], features['coord'])
+            apt_pred = tf.stack([apt_pred_0,apt_pred_1,apt_pred_2],axis=1)
+            apt_pred = tf.expand_dims(apt_pred,axis=0)
+            apt_mask = tf.expand_dims(model_params['apt_mask'], axis=0)
+            apt_mask = tf.tile(apt_mask,[natoms,1,1])
+            apt_mask = tf.expand_dims(apt_mask, axis=0)
+            masked= tf.expand_dims(tf.boolean_mask(apt_pred,apt_mask),axis=0)
+            predictions.update({'apt': apt_pred, 'apt_masked': masked})
+            #predictions.update({'apt': apt_pred})
+
         return tf.estimator.EstimatorSpec(
             mode, predictions=predictions)
 
@@ -122,8 +142,11 @@ def make_metrics(features, d_pred, q_pred, params, mode):
     d_data = features['d_data']
     d_data *= params['d_scale']
     d_mask = tf.abs(d_data) > params['max_dipole'] if params['max_dipole'] else None
+    d_mask = tf.expand_dims(params['d_mask'], axis=0)
     d_weight = params['d_loss_multiplier']
     d_weight *= features['d_weight'] if params['use_d_weight'] else 1
+    print("predictions:", d_pred.shape)
+    print("mask:", d_mask.shape)
 
     metrics.add_error('D', d_data, d_pred, mask=d_mask, weight=d_weight,
                       use_error=(not params['use_d_per_atom']))
@@ -146,5 +169,23 @@ def make_metrics(features, d_pred, q_pred, params, mode):
         l2_loss = l2_loss * params['l2_loss_multiplier']
         metrics.METRICS['METRICS/L2_LOSS'] = l2_loss
         metrics.LOSS.append(l2_loss)
+
+    if params['use_gradient']:
+        apt_pred_0 = _get_dense_grad(d_pred[:,0], features['coord'])
+        apt_pred_1 = _get_dense_grad(d_pred[:,1], features['coord'])
+        apt_pred_2 = _get_dense_grad(d_pred[:,2], features['coord'])
+        apt_pred = tf.stack([apt_pred_0,apt_pred_1,apt_pred_2],axis=1)
+        apt_pred = tf.expand_dims(apt_pred,axis=0)
+        apt_data = features['apt']
+        ind1 = features['ind_1']  # ind_1 => id of molecule for each atom
+        natoms = tf.reduce_max(tf.shape(ind1))
+        apt_mask = tf.expand_dims(params['apt_mask'], axis=0)
+        apt_mask = tf.tile(apt_mask,[natoms,1,1])
+        apt_mask = tf.expand_dims(apt_mask, axis=0)
+        apt_weight = params['apt_loss_multiplier']
+        print("predictions:", apt_pred.shape)
+        print("mask:", apt_mask.shape)
+        metrics.add_error('apt', apt_data, apt_pred, mask=apt_mask, weight=apt_weight)
+        #metrics.add_error('apt', apt_data, apt_pred, weight=apt_weight)
 
     return metrics
