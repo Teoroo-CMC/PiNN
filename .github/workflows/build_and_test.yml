@@ -18,6 +18,7 @@ jobs:
     continue-on-error: ${{ matrix.experimental }}
     name: "PYtest (Py${{ matrix.py-version }}-TF${{ matrix.tf-version }}${{ matrix.experimental && '-exp' || '' }})"
     strategy:
+      fail-fast: false
       matrix:
         # TF 2.15 is the supported backend: the last release shipping
         # tf.estimator + the legacy Keras optimizers (both removed in 2.16) and
@@ -25,7 +26,9 @@ jobs:
         py-version: ["3.9", "3.10", "3.11"]
         tf-version: ["2.15"]
         experimental: [false]
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, whose setup-python manifest has
+    # no Python 3.9. Keep 24.04 while 3.9 is in the supported window.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -100,7 +103,9 @@ jobs:
     name: Deploy docs
     if: github.repository == 'Teoroo-CMC/PiNN' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     needs: pytest
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, whose setup-python manifest has
+    # no Python 3.9. Keep 24.04 while 3.9 is in the supported window.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout master
         uses: actions/checkout@v7
