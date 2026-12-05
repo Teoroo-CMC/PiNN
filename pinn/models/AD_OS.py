@@ -17,6 +17,18 @@ This model fits the total dipole of the inputs and predicts the total dipole.
 For model details see ref. 
 Li, J., Knijff, L., Zhang, Z., Andersson, L., & Zhang, C. (2024)
 PiNN: equivariant neural network suite for modelling electrochemical systems
+
+Can also output the atomic polar tensor (APT) by taking the gradient of the dipole moment
+with respect to the atomic coordinates: 
+
+$$
+\begin{aligned}
+Z_{i,\alpha\beta} =  \frac{\partial \mu_{\beta}}{\partial r_{i, \alpha}}
+\end{aligned}
+$$
+
+For details on the APT see ref. A. van Hees, Z.-Y. Zhang, L. Andersson, and C. Zhang, (2026)
+Field-Driven Proton Transport in Water Revealed by Machine Learning Molecular Dynamics. 
 """
 import numpy as np
 import tensorflow as tf
@@ -42,8 +54,7 @@ default_params = {
     'log_d_per_atom': False,  # log d_per_atom and its distribution
                              # ^- this is forcely done if use_d_per_atom
     'use_d_weight': False,   # scales the loss according to d_weight
-    'use_gradient': False,
-    'transpose': False,
+    'use_gradient': False,   # outputs the APT by taking the gradient of the dipole w.r.t. the atomic coordinates
     # L2 loss
     'use_l2': False,
     # Loss function multipliers
@@ -66,10 +77,26 @@ def AD_OS_dipole_model(features, labels, mode, params):
     \mu = \sum_{i}{}^{3}\mathbb{P}_{i} + q^{\mathrm{os}}_{i} \cdot \mathbf{r}_{i}
     \end{aligned}
     $$
+
+    Can also output the atomic polar tensor (APT) by taking the gradient of the dipole moment
+    with respect to the atomic coordinates: 
+
+    $$
+    \begin{aligned}
+    Z_{i,\alpha\beta} =  \frac{\partial \mu_{\beta}}{\partial r_{i, \alpha}}
+    \end{aligned}
+    $$
     """
+
     network = get_network(params['network'])
     model_params = default_params.copy()
     model_params.update(params['model']['params'])
+
+    if model_params['use_gradient'] and model_params['vector_dipole'] == False:
+        raise ValueError("Cannot use gradient with scalar dipole predictions.")
+
+    if model_params['vector_dipole'] == False:
+        model_params['d_mask'] = [True]
 
     features = network.preprocess(features)
     p1, output_p3 = network(features)
@@ -115,8 +142,8 @@ def AD_OS_dipole_model(features, labels, mode, params):
 
         predictions = {
             'dipole': dipole,
-            #'charge': q_tot
-            #'atomic_d': tf.expand_dims(a_dipole, 0)
+            'charge': q_tot,
+            'atomic_d': tf.expand_dims(a_dipole, 0)
         }
         if model_params['use_gradient']:
             apt_pred_0 = _get_dense_grad(dipole[:,0], features['coord'])
@@ -129,7 +156,6 @@ def AD_OS_dipole_model(features, labels, mode, params):
             apt_mask = tf.expand_dims(apt_mask, axis=0)
             masked= tf.expand_dims(tf.boolean_mask(apt_pred,apt_mask),axis=0)
             predictions.update({'apt': apt_pred, 'apt_masked': masked})
-            #predictions.update({'apt': apt_pred})
 
         return tf.estimator.EstimatorSpec(
             mode, predictions=predictions)
@@ -141,12 +167,14 @@ def make_metrics(features, d_pred, q_pred, params, mode):
 
     d_data = features['d_data']
     d_data *= params['d_scale']
-    d_mask = tf.abs(d_data) > params['max_dipole'] if params['max_dipole'] else None
-    d_mask = tf.expand_dims(params['d_mask'], axis=0)
+    d_max_mask = tf.abs(d_data) > params['max_dipole'] if params['max_dipole'] else None
+    d_vec_mask = tf.broadcast_to(params['d_mask'], tf.shape(d_data)) 
+    if params['max_dipole']:
+        d_mask = tf.logical_and(d_max_mask, d_vec_mask) 
+    else:
+        d_mask = d_vec_mask
     d_weight = params['d_loss_multiplier']
     d_weight *= features['d_weight'] if params['use_d_weight'] else 1
-    print("predictions:", d_pred.shape)
-    print("mask:", d_mask.shape)
 
     metrics.add_error('D', d_data, d_pred, mask=d_mask, weight=d_weight,
                       use_error=(not params['use_d_per_atom']))
@@ -177,15 +205,13 @@ def make_metrics(features, d_pred, q_pred, params, mode):
         apt_pred = tf.stack([apt_pred_0,apt_pred_1,apt_pred_2],axis=1)
         apt_pred = tf.expand_dims(apt_pred,axis=0)
         apt_data = features['apt']
+        apt_data *= params['d_scale']
         ind1 = features['ind_1']  # ind_1 => id of molecule for each atom
         natoms = tf.reduce_max(tf.shape(ind1))
         apt_mask = tf.expand_dims(params['apt_mask'], axis=0)
         apt_mask = tf.tile(apt_mask,[natoms,1,1])
         apt_mask = tf.expand_dims(apt_mask, axis=0)
         apt_weight = params['apt_loss_multiplier']
-        print("predictions:", apt_pred.shape)
-        print("mask:", apt_mask.shape)
         metrics.add_error('apt', apt_data, apt_pred, mask=apt_mask, weight=apt_weight)
-        #metrics.add_error('apt', apt_data, apt_pred, weight=apt_weight)
 
     return metrics

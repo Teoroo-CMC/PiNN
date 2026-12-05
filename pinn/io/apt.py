@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""This file implements a loader for the APT dataset (format: https://github.com/pschienbein/AtomicPolarTensor/blob/master/examples/liquid-water/05/train.xyz)
+"""This file implements a loader for APT data in the format of https://github.com/pschienbein/AtomicPolarTensor/blob/master/examples/liquid-water/05/train.xyz
+Dipole data, box size and oxidation states are required for the AD-OS dipole model. 
 """
 
 import re
@@ -15,9 +16,6 @@ ds_spec = {
     'cell': {'dtype':tf.float32, 'shape': [3,3]},
     'oxidation': {'dtype':  tf.float32, 'shape': [None]} }
 
-# The AD-OS dipole model requires oxidation states for each species
-ox_dict = {'Na': 1, 'Cl':-1, 'O':-2, 'H':1, 'Au': 0}
-
 def get_frame_list(fname):
     import mmap, re
     r = re.compile(rb'\n\d')
@@ -32,8 +30,7 @@ def get_dipole_list(nfr):
         lst.append(i)
     return lst
 
-# If box is None the box size of the APT dataset is used
-def load_apt(filename, dipolefile=None, box=None, **kwargs):
+def load_apt(filename, dipolefile, box, oxdict, **kwargs):
     @list_loader(ds_spec=ds_spec)
     def frame_loader(frame):
         from ase.data import atomic_numbers
@@ -51,17 +48,14 @@ def load_apt(filename, dipolefile=None, box=None, **kwargs):
         apt = np.zeros([natoms,3,3])
         elems = np.zeros([natoms])
         ox = np.zeros([natoms])
-        if box is None:
-            cell = np.array([[15.667,0,0],[0,15.667,0],[0,0,15.667]])
-        else: 
-            cell = np.array([[box[0],0,0],[0,box[1],0],[0,0,box[2]]])
+        cell = np.array([[box[0],0,0],[0,box[1],0],[0,0,box[2]]])
         line = f.readline()
         for i in range(natoms):
             line = f.readline()
             arr = line.split()
             coordlist[i,:] = float(arr[1]),float(arr[2]),float(arr[3])
             elems[i] = atomic_numbers[arr[0]] 
-            ox[i] = ox_dict[arr[0]]
+            ox[i] = oxdict[arr[0]]
             ind = 4
             for j in range(3):
                 for k in range(3):
