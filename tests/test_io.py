@@ -42,6 +42,16 @@ def test_runner():
         with pytest.raises(StopIteration):
             out = next(iterator)
 
+def test_apt():
+    dataset = get_trivial_apt_ds()
+    data = get_trivial_apt()
+    iterator = iter(dataset)
+    out = next(iterator)
+    for k in out.keys():
+        assert np.allclose(out[k], data[k])
+        with pytest.raises(StopIteration):
+            out = next(iterator)
+
 
 def test_split():
     # Test that dataset is splitted according to the given ratio
